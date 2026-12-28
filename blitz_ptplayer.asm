@@ -134,11 +134,11 @@ NULL_IS_CLEARED	equ	1
 			subs	MTIsEnabled,0,0
 		name	"MTIsEnabled","Get status of playback"
 
-                astatement
-                        args    
-                        libs
-                        subs    MTE8TriggerReset,0,0
-                name    "MTE8TriggerReset", "Reset E8 Trigger flag"
+		astatement
+			args
+			libs
+			subs	MTE8TriggerReset,0,0
+		name	"MTE8TriggerReset", "Reset E8 Trigger flag"
 
 blitz_finit:
 		nullsub	_blitz_mt_lib_finit,0,0 ; Call deinit routine on exit
