@@ -1,5 +1,5 @@
 # blitz_ptplayer
-Port of Frank Wille's Protracker player v6.4 as a Blitz Basic library
+Port of Frank Wille's Protracker player v6.5 as a Blitz Basic library
 
 Blitz Basic function/statement entry points added by idrougge, macros by earok
 
@@ -48,3 +48,5 @@ MTMusicMask bitmask.b (Set bits 0-3 to reserve channels for music only.)
 MTMusicChannels 0..4 (number of channels dedicated to music)
 
 MTE8Trigger (Value of the last E8 command in case you want to trigger game events from a module)
+
+MTE8TriggerReset (Clears the E8 trigger flag)

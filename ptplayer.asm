@@ -2,19 +2,23 @@
 ;*    ----- Protracker V2.3B Playroutine -----	  *
 ;**************************************************
 ;
-; Version 6.4
-; Written by Frank Wille in 2013, 2016-2024.
+; Version 6.5
+; Written by Frank Wille in 2013, 2016-2026.
 ;
-; I, the copyright holder of this work, hereby release it into the
-; public domain. This applies worldwide.
+;----------------------------------------------------------------------------
+; This is 100% human-made software intended for human developers!
+; The new license (refer to the file LICENSE in the official distribution)
+; strictly forbids that this source text is used in a project using AI in
+; any form!
+;----------------------------------------------------------------------------
 ;
 ; The default version (single section, local base register) should
-; work with most assemblers. Tested are: Devpac, vasm, PhxAss,
+; work with most assemblers. Tested are: Devpac3, vasm, PhxAss,
 ; Barfly-Asm, SNMA, AsmOne, AsmPro.
 ;
-; The small data model can be enabled by defining the symbol SDATA. In
-; this case all functions expect a4 to be initialized with the small
-; data base register. Interrupt functions restore a4 from _LinkerDB.
+; The small data model can be enabled by defining the symbol SDATA with a
+; nonzero value. In this case all functions expect a4 to be initialized with
+; the small data base register. Interrupt functions restore a4 from _LinkerDB.
 ; Small data may work with vasm and PhxAss only.
 ;
 ; Exported functions and variables:
@@ -53,6 +57,12 @@
 ;
 ; _mt_end(a6=CUSTOM)
 ;   Stop playing current module and sound effects.
+;
+; _mt_enablemask(a6=CUSTOM, d0=ChannelMask.b)
+;   Mask defines which channels are available for the player. Disabled music
+;   channels will be ignored and their audio hardware registers are free for
+;   other use. Set bit 0 for channel 0, ..., bit 3 for channel 3.
+;   After _mt_init and _mt_end all channels will be enabled!
 ;
 ; _mt_soundfx(a6=CUSTOM, a0=SamplePointer,
 ;             d0=SampleLength.w, d1=SamplePeriod.w, d2=SampleVolume.w)
@@ -151,6 +161,22 @@
 ;   This byte defines the number of channels which should be dedicated
 ;   for playing music. So sound effects will never use more
 ;   than 4 - _mt_MusicChannels channels at once. Defaults to 0.
+;
+; OPTIONAL [NO_TIMERS=1]
+; The following symbols are exported for doing _mt_dmaon and _mt_setrep in your
+; own code, because you want to write all values with the active copper list:
+;
+; _mt_DMAena
+;   This word holds the DMA-flags (including the Set-Bit 15) to enable new
+;   audio DMA in the DMACON register, 550 ticks after returning from
+;   _mt_music (same as _mt_dmaon).
+;  Note that _mt_DMAena is defined in the code section, so you may use
+;  PC-relative addressing.
+;
+; _mt_chan1, _mt_chan2, _mt_chan3, _mt_chan4
+;   The four Channel Status structures (see below). You need them, together
+;   with _mt_DMAena, to write all required values to the hardware registers
+;   after another 550 ticks (same as _mt_setrep).
 ;
 
 ; Set this if you want to build a version which uses AmigaOS to
@@ -256,6 +282,7 @@ AUDLC		equ	0
 AUDLEN		equ	4
 AUDPER		equ	6
 AUDVOL		equ	8
+AUDDAT		equ	10
 
 ; CIA registers
 CIAA		equ	$bfe001
@@ -288,7 +315,8 @@ n_cmd		rs.b	1
 n_cmdlo 	rs.b	1
 n_index		rs.b	1
 n_sfxpri	rs.b	1
-n_reserved1	rs.b	2
+n_enable	rs.b	1
+n_disable	rs.b	1		; negated n_enable
 n_start 	rs.l	1
 n_loopstart	rs.l	1
 n_length	rs.w	1
@@ -327,7 +355,7 @@ n_retrigcount	rs.b	1
 	ifeq	MINIMAL
 n_freecnt	rs.b	1
 n_musiconly	rs.b	1
-n_enable	rs.b	1
+n_notmuted	rs.b	1
 	else
 n_reserved2	rs.b	3
 	endc
@@ -348,11 +376,14 @@ ENABLE	macro
 
 
 	ifd	SDATA
+        ifne	SDATA
 	xref	_LinkerDB		; small data base from linker
 	near	a4
 	code
 	endc
-
+        else
+SDATA	equ	0
+	endc
 
 
 	ifne	OSCOMPAT
@@ -365,7 +396,7 @@ _mt_install:
 
 	move.l	a6,-(sp)
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	a4,-(sp)
 	lea	mt_data(pc),a4
 	endc
@@ -468,7 +499,7 @@ _mt_install:
 
 	; reset the player
 	pea	.popout(pc)
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	a4,-(sp)
 	endc
 	lea	CUSTOM,a6
@@ -498,7 +529,7 @@ _mt_install:
 .popout:
 	moveq	#1,d0			; Indicate success
 .out:
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	(sp)+,a4
 	endc
 	move.l	(sp)+,a6
@@ -619,7 +650,7 @@ mt_cia_timer_a_code:
 
 	movem.l	d2-d7/a2-a6,-(sp)
 	lea	CUSTOM,a6
-	ifd	SDATA
+	ifne	SDATA
 	lea	_LinkerDB,a4
 	else
 	lea	mt_data(pc),a4
@@ -657,7 +688,7 @@ mt_cia_timer_b_code:
 
 	; restart timer for repeat, enable audio DMA after DMADELAY ticks
 	move.b	#$19,CIAB+CIACRB
-	move.w	mt_dmaon(pc),DMACON-INTREQ(a0)
+	move.w	_mt_DMAena(pc),DMACON-INTREQ(a0)
 	rts
 
 TB_toggle:
@@ -670,7 +701,7 @@ mt_TimerBsetrep:
 
 	move.l	a4,-(sp)
 
-	ifd	SDATA
+	ifne	SDATA
 	lea	_LinkerDB,a4
 	else
 	lea	mt_data(pc),a4
@@ -678,22 +709,11 @@ mt_TimerBsetrep:
 
 	; clear possible audio interrupt flags
 	moveq	#0,d0
-	or.b	mt_dmaon+1(pc),d0
+	or.b	_mt_DMAena+1(pc),d0
 	lsl.w	#7,d0
 	move.w	d0,(a0)
 
 	; set repeat sample pointers and lengths
-	ifne	MINIMAL
-	move.l	mt_chan1+n_loopstart(a4),AUD0LC-INTREQ(a0)
-	move.w	mt_chan1+n_replen(a4),AUD0LEN-INTREQ(a0)
-	move.l	mt_chan2+n_loopstart(a4),AUD1LC-INTREQ(a0)
-	move.w	mt_chan2+n_replen(a4),AUD1LEN-INTREQ(a0)
-	move.l	mt_chan3+n_loopstart(a4),AUD2LC-INTREQ(a0)
-	move.w	mt_chan3+n_replen(a4),AUD2LEN-INTREQ(a0)
-	move.l	mt_chan4+n_loopstart(a4),AUD3LC-INTREQ(a0)
-	move.w	mt_chan4+n_replen(a4),AUD3LEN-INTREQ(a0)
-
-	else	; !MINIMAL
 	tst.b	mt_chan1+n_enable(a4)
 	beq	.1
 	move.l	mt_chan1+n_loopstart(a4),AUD0LC-INTREQ(a0)
@@ -710,15 +730,13 @@ mt_TimerBsetrep:
 	beq	.4
 	move.l	mt_chan4+n_loopstart(a4),AUD3LC-INTREQ(a0)
 	move.w	mt_chan4+n_replen(a4),AUD3LEN-INTREQ(a0)
-.4:
-	endc
 
-	move.l	(sp)+,a4
+.4:	move.l	(sp)+,a4
 	rts
 	endc	; !NO_TIMERS
 
 
-	else	!OSCOMPAT
+	else	; !OSCOMPAT
 ;---------------------------------------------------------------------------
 	xdef	_mt_install
 	xdef	_mt_install_cia
@@ -729,7 +747,7 @@ _mt_install_cia:
 ; a0 = VectorBase
 ; d0 = PALflag.b (0 is NTSC)
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	a4,-(sp)
 	lea	mt_data(pc),a4
 	endc
@@ -813,7 +831,7 @@ _mt_remove:
 ; a6 = CUSTOM
 
 	ifeq	NO_TIMERS
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	a4,-(sp)
 	lea	mt_data(pc),a4
 	endc
@@ -845,7 +863,7 @@ _mt_remove:
 	; reenable previous level 6 interrupt
 	move.w	mt_Lev6Ena(a4),INTENA(a6)
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	(sp)+,a4
 	endc
 	endc	; !NO_TIMERS
@@ -872,7 +890,7 @@ mt_TimerAInt:
 	; Other level 6 interrupt sources have to be handled elsewhere.
 	movem.l	d0-d7/a0-a6,-(sp)
 	lea	CUSTOM,a6
-	ifd	SDATA
+	ifne	SDATA
 	lea	_LinkerDB,a4
 	else
 	lea	mt_data(pc),a4
@@ -917,7 +935,7 @@ mt_TimerBInt:
 	; restart timer for repeat, enable audio DMA after DMADELAY ticks
 	move.w	#$2000,(a0)		; clear EXTER interrupt flag
 	move.b	#$19,CIAB+CIACRB
-	move.w	mt_dmaon(pc),DMACON-INTREQ(a0)
+	move.w	_mt_DMAena(pc),DMACON-INTREQ(a0)
 
 	move.l	(sp)+,a0
 	nop
@@ -931,29 +949,18 @@ mt_TimerBsetrep:
 	move.l	a4,-(sp)
 	move.l	d0,a4
 	moveq	#$2000>>7,d0		; EXTER-flag
-	or.b	mt_dmaon+1(pc),d0
+	or.b	_mt_DMAena+1(pc),d0
 	lsl.w	#7,d0
 	move.w	d0,(a0)
 	move.l	a4,d0
 
-	ifd	SDATA
+	ifne	SDATA
 	lea	_LinkerDB,a4
 	else
 	lea	mt_data(pc),a4
 	endc
 
 	; set repeat sample pointers and lengths
-	ifne	MINIMAL
-	move.l	mt_chan1+n_loopstart(a4),AUD0LC-INTREQ(a0)
-	move.w	mt_chan1+n_replen(a4),AUD0LEN-INTREQ(a0)
-	move.l	mt_chan2+n_loopstart(a4),AUD1LC-INTREQ(a0)
-	move.w	mt_chan2+n_replen(a4),AUD1LEN-INTREQ(a0)
-	move.l	mt_chan3+n_loopstart(a4),AUD2LC-INTREQ(a0)
-	move.w	mt_chan3+n_replen(a4),AUD2LEN-INTREQ(a0)
-	move.l	mt_chan4+n_loopstart(a4),AUD3LC-INTREQ(a0)
-	move.w	mt_chan4+n_replen(a4),AUD3LEN-INTREQ(a0)
-
-	else	; !MINIMAL
 	tst.b	mt_chan1+n_enable(a4)
 	beq	.1
 	move.l	mt_chan1+n_loopstart(a4),AUD0LC-INTREQ(a0)
@@ -970,10 +977,8 @@ mt_TimerBsetrep:
 	beq	.4
 	move.l	mt_chan4+n_loopstart(a4),AUD3LC-INTREQ(a0)
 	move.w	mt_chan4+n_replen(a4),AUD3LEN-INTREQ(a0)
-.4:
-	endc
 
-	move.l	(sp)+,a4
+.4:	move.l	(sp)+,a4
 	move.l	(sp)+,a0
 	nop
 	rte
@@ -992,7 +997,7 @@ _mt_dmaon:
 ; Enable audio DMA after some delay.
 ; Called by main program, for example out of a copper-interrupt.
 
-	move.w	mt_dmaon(pc),CUSTOM+DMACON
+	move.w	_mt_DMAena(pc),CUSTOM+DMACON
 	rts
 
 
@@ -1006,29 +1011,18 @@ _mt_setrep:
 	; reset audio interrupt flags
 	lea	CUSTOM+INTREQ,a0
 	move.l	d0,a4
-	move.w	mt_dmaon(pc),d0
+	move.w	_mt_DMAena(pc),d0
 	lsl.w	#7,d0
 	move.w	d0,(a0)
 	move.l	a4,d0
 
-	ifd	SDATA
+	ifne	SDATA
 	lea	_LinkerDB,a4
 	else
 	lea	mt_data(pc),a4
 	endc
 
 	; set repeat sample pointers and lengths
-	ifne	MINIMAL
-	move.l	mt_chan1+n_loopstart(a4),AUD0LC-INTREQ(a0)
-	move.w	mt_chan1+n_replen(a4),AUD0LEN-INTREQ(a0)
-	move.l	mt_chan2+n_loopstart(a4),AUD1LC-INTREQ(a0)
-	move.w	mt_chan2+n_replen(a4),AUD1LEN-INTREQ(a0)
-	move.l	mt_chan3+n_loopstart(a4),AUD2LC-INTREQ(a0)
-	move.w	mt_chan3+n_replen(a4),AUD2LEN-INTREQ(a0)
-	move.l	mt_chan4+n_loopstart(a4),AUD3LC-INTREQ(a0)
-	move.w	mt_chan4+n_replen(a4),AUD3LEN-INTREQ(a0)
-
-	else	; !MINIMAL
 	tst.b	mt_chan1+n_enable(a4)
 	beq	.1
 	move.l	mt_chan1+n_loopstart(a4),AUD0LC-INTREQ(a0)
@@ -1045,14 +1039,13 @@ _mt_setrep:
 	beq	.4
 	move.l	mt_chan4+n_loopstart(a4),AUD3LC-INTREQ(a0)
 	move.w	mt_chan4+n_replen(a4),AUD3LEN-INTREQ(a0)
-.4:
-	endc
 
-	movem.l	(sp)+,a0/a4
+.4:	movem.l	(sp)+,a0/a4
 	rts
 	endc	; NO_TIMERS
 
-mt_dmaon:
+	xdef	_mt_DMAena
+_mt_DMAena:
 	dc.w	$8000
 
 
@@ -1067,7 +1060,7 @@ _mt_init:
 ; a1 = sample pointer (NULL means samples are stored within the module)
 ; d0 = initial song position
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	a4,-(sp)
 	lea	mt_data(pc),a4
 	endc
@@ -1172,7 +1165,7 @@ mt_reset:
 	clr.b	mt_SilCntValid(a4)
 	endc
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	(sp)+,a4
 	endc
 
@@ -1184,42 +1177,51 @@ _mt_end:
 ; a6 = CUSTOM
 
 	DISABLE
-	ifd	SDATA
+
+	ifne	SDATA
 	clr.b	mt_Enable(a4)
+	clr.b	mt_SilCntValid(a4)
 	lea	mt_chan1(a4),a0
+	lea	AUD0LC(a6),a1
 	bsr	resetch
 	lea	mt_chan2(a4),a0
+	lea	AUD1LC(a6),a1
 	bsr	resetch
 	lea	mt_chan3(a4),a0
+	lea	AUD2LC(a6),a1
 	bsr	resetch
 	lea	mt_chan4(a4),a0
+	lea	AUD3LC(a6),a1
 	bsr	resetch
 	else
-	lea	mt_data(pc),a1
-	clr.b	mt_Enable(a1)
-	lea	mt_chan1(a1),a0
+	lea	mt_data(pc),a0
+	clr.b	mt_Enable(a0)
+	clr.b	mt_SilCntValid(a0)
+	lea	mt_data+mt_chan1(pc),a0
+	lea	AUD0LC(a6),a1
 	bsr	resetch
-	lea	mt_chan2(a1),a0
+	lea	mt_data+mt_chan2(pc),a0
+	lea	AUD1LC(a6),a1
 	bsr	resetch
-	lea	mt_chan3(a1),a0
+	lea	mt_data+mt_chan3(pc),a0
+	lea	AUD2LC(a6),a1
 	bsr	resetch
-	lea	mt_chan4(a1),a0
+	lea	mt_data+mt_chan4(pc),a0
+	lea	AUD3LC(a6),a1
 	bsr	resetch
 	endc
-	moveq	#0,d0
-	move.w	d0,AUD0VOL(a6)
-	move.w	d0,AUD1VOL(a6)
-	move.w	d0,AUD2VOL(a6)
-	move.w	d0,AUD3VOL(a6)
-	move.w	#$000f,DMACON(a6)
+
 	ENABLE
 	rts
 
-
 resetch:
 ; a0 = channel status
-; All registers are preserved!
+; a1 = channel audio hardware registers
+; a6 = CUSTOM
+; All registers except d1 are preserved!
 
+	st	n_enable(a0)
+	clr.b	n_disable(a0)
 	move.w	#320,n_period(a0)	; make sure period is not illegal
 	clr.w	n_volume(a0)
 	clr.w	n_sfxlen(a0)
@@ -1229,7 +1231,67 @@ resetch:
 	clr.b	n_gliss(a0)
 	ifeq	MINIMAL
 	clr.b	n_musiconly(a0)
-	st	n_enable(a0)
+	st	n_notmuted(a0)
+	endc
+
+channel_off:
+	; disable audio-channel's DMA and reset output and volume to zero.
+	move.w	n_dmabit(a0),DMACON(a6)
+	moveq	#0,d1
+	move.w	d1,AUDVOL(a1)
+	move.w	d1,AUDDAT(a1)
+	rts
+
+
+;---------------------------------------------------------------------------
+	xdef	_mt_enablemask
+_mt_enablemask:
+; Mask defines which channels are available for the player. Disabled music
+; channels will be ignored and their audio hardware registers are free for
+; other use. After _mt_init and _mt_end all channels will be enabled!
+; a6 = CUSTOM
+; d0.b = enable-mask (bit 0 for channel 0, ..., bit 3 for channel 3)
+
+	ifeq	SDATA
+	move.l	a4,-(sp)
+	lea	mt_data(pc),a4
+	endc
+
+	DISABLE
+
+	lsl.b	#5,d0
+	scs	mt_chan4+n_enable(a4)
+	scc	mt_chan4+n_disable(a4)
+	bcs	.1
+	lea	mt_chan4(a4),a0
+	lea	AUD3LC(a6),a1
+	bsr	channel_off
+.1:	add.b	d0,d0
+	scs	mt_chan3+n_enable(a4)
+	scc	mt_chan3+n_disable(a4)
+	bcs	.2
+	lea	mt_chan3(a4),a0
+	lea	AUD2LC(a6),a1
+	bsr	channel_off
+.2:	add.b	d0,d0
+	scs	mt_chan2+n_enable(a4)
+	scc	mt_chan2+n_disable(a4)
+	bcs	.3
+	lea	mt_chan2(a4),a0
+	lea	AUD1LC(a6),a1
+	bsr	channel_off
+.3:	add.b	d0,d0
+	scs	mt_chan1+n_enable(a4)
+	scc	mt_chan1+n_disable(a4)
+	bcs	.4
+	lea	mt_chan1(a4),a0
+	lea	AUD0LC(a6),a1
+	bsr	channel_off
+.4:
+	ENABLE
+
+	ifeq	SDATA
+	move.l	(sp)+,a4
 	endc
 	rts
 
@@ -1264,13 +1326,14 @@ _mt_playfx:
 ; fixed channel or on the most unused one.
 ; A negative channel specification means to use the best one.
 ; The priority is unsigned and should be greater than zero.
-; This channel will be blocked for music until the effect has finished.
+; The selected channel will be blocked for music until the effect has
+; finished.
 ; a6 = CUSTOM
 ; a0 = sfx-structure pointer with the following layout:
 ;      0: ptr, 4: len.w, 6: period.w, 8: vol.w, 10: channel.b, 11: priority.b
 ; -> d0 = pointer to channel status or NULL when sample was ignored
 
-	ifd	SDATA
+	ifne	SDATA
 	movem.l	d2-d7/a0-a3/a5,-(sp)
 	else
 	movem.l	d2-d7/a0-a5,-(sp)
@@ -1286,21 +1349,23 @@ _mt_playfx:
 	tst.b	mt_SilCntValid(a4)
 	bne	freecnt_valid
 
-	; Look at the next 8 pattern steps to find the longest sequence
-	; of silence (no new note or instrument).
-	moveq	#8,d2
-	move.l	#$fffff000,d3		; mask to ignore effects
-
 	; reset freecnts for all channels
 	moveq	#0,d0
 	move.b	d0,mt_chan1+n_freecnt(a4)
 	move.b	d0,mt_chan2+n_freecnt(a4)
 	move.b	d0,mt_chan3+n_freecnt(a4)
 	move.b	d0,mt_chan4+n_freecnt(a4)
+	tst.b	mt_Enable(a4)
+	beq	freecnt_valid		; no freecnt if mod isn't playing
 	moveq	#-1,d4
 	moveq	#-1,d5
 	moveq	#-1,d6
 	moveq	#-1,d7
+
+	; Look at the next 8 pattern steps to find the longest sequence
+	; of silence (no new note or instrument).
+	moveq	#8,d2
+	move.l	#$fffff000,d3		; mask to ignore effects
 
 	; get pattern pointer
 	move.l	mt_mod(a4),a3		; a3 mod pointer
@@ -1375,43 +1440,57 @@ freecnt_valid:
 	; replace sound effect channels by higher priority.
 	moveq	#3,d0
 	sub.b	mt_MusicChannels(a4),d0
+
 	move.b	mt_chan1+n_sfxpri(a4),d4
-	or.b	mt_chan1+n_musiconly(a4),d4
 	sne	d1
+	or.b	mt_chan1+n_musiconly(a4),d4
+	or.b	mt_chan1+n_disable(a4),d4
 	add.b	d1,d0
 	move.b	mt_chan2+n_sfxpri(a4),d5
-	or.b	mt_chan2+n_musiconly(a4),d5
 	sne	d1
+	or.b	mt_chan2+n_musiconly(a4),d5
+	or.b	mt_chan2+n_disable(a4),d5
 	add.b	d1,d0
 	move.b	mt_chan3+n_sfxpri(a4),d6
-	or.b	mt_chan3+n_musiconly(a4),d6
 	sne	d1
+	or.b	mt_chan3+n_musiconly(a4),d6
+	or.b	mt_chan3+n_disable(a4),d6
 	add.b	d1,d0
 	move.b	mt_chan4+n_sfxpri(a4),d7
-	or.b	mt_chan4+n_musiconly(a4),d7
 	sne	d1
+	or.b	mt_chan4+n_musiconly(a4),d7
+	or.b	mt_chan4+n_disable(a4),d7
 	add.b	d1,d0
-	bmi	.overwrite		; all channels reserved/playing effects
+	bmi	.overwrite		; all channels playing effects
 
-	; We will prefer a music channel which had an audio interrupt,
-	; because that means the last instrument sample has been played
+	; We will prefer a music channel (disregard disabled channels and
+	; those which are already playing sfx) which had an audio interrupt,
+	; because this means the last instrument sample has been played
 	; completely, and the channel is now in an idle loop.
 	; Also exclude channels which have set a repeat loop.
 	; Try not to break them!
 	moveq	#0,d3
-	tst.b	mt_chan1+n_looped(a4)
-	bne	.1
-	or.w	#$0080,d3
-.1:	tst.b	mt_chan2+n_looped(a4)
-	bne	.2
-	or.w	#$0100,d3
-.2:	tst.b	mt_chan3+n_looped(a4)
-	bne	.3
-	or.w	#$0200,d3
-.3:	tst.b	mt_chan4+n_looped(a4)
-	bne	.4
-	or.w	#$0400,d3
-.4:	move.w	INTREQR(a6),d1
+	move.b	mt_chan4+n_looped(a4),d0
+	or.b	d7,d0
+	seq	d0
+	sub.b	d0,d3
+	add.w	d3,d3
+	move.b	mt_chan3+n_looped(a4),d0
+	or.b	d6,d0
+	seq	d0
+	sub.b	d0,d3
+	add.w	d3,d3
+	move.b	mt_chan2+n_looped(a4),d0
+	or.b	d5,d0
+	seq	d0
+	sub.b	d0,d3
+	add.w	d3,d3
+	move.b	mt_chan1+n_looped(a4),d0
+	or.b	d4,d0
+	seq	d0
+	sub.b	d0,d3
+	lsl.w	#7,d3
+	move.w	INTREQR(a6),d1
 	and.w	d3,d1
 	bne	.6
 
@@ -1419,43 +1498,50 @@ freecnt_valid:
 	move.w	d3,d1
 	bne	.6
 
-	; ..except there are none. Then it doesn't matter. :|
-	move.w	#$0780,d1
+	; ..except there are none. Break any free channel, including looped ones.
+	tst.b	d7
+	seq	d0
+	sub.b	d0,d1
+	add.w	d1,d1
+	tst.b	d6
+	seq	d0
+	sub.b	d0,d1
+	add.w	d1,d1
+	tst.b	d5
+	seq	d0
+	sub.b	d0,d1
+	add.w	d1,d1
+	tst.b	d4
+	seq	d0
+	sub.b	d0,d1
+	lsl.w	#7,d1
 
 	; first look for the best unused channel
 .6:	moveq	#0,d3
-	btst	#7,d1
-	seq	d0
-	or.b	d4,d0
-	bne	.7
-	lea	mt_chan1+n_freecnt(a4),a1
+	lsl.w	#6,d1			; check audio IRQ flags
+	bcc	.7
+	lea	mt_chan4+n_freecnt(a4),a1
 	cmp.b	(a1),d3
 	bhi	.7
 	move.l	a1,a2
 	move.b	(a1),d3
-.7:	btst	#8,d1
-	seq	d0
-	or.b	d5,d0
-	bne	.8
-	lea	mt_chan2+n_freecnt(a4),a1
+.7:	add.w	d1,d1
+	bcc	.8
+	lea	mt_chan3+n_freecnt(a4),a1
 	cmp.b	(a1),d3
 	bhi	.8
 	move.l	a1,a2
 	move.b	(a1),d3
-.8:	btst	#9,d1
-	seq	d0
-	or.b	d6,d0
-	bne	.9
-	lea	mt_chan3+n_freecnt(a4),a1
+.8:	add.w	d1,d1
+	bcc	.9
+	lea	mt_chan2+n_freecnt(a4),a1
 	cmp.b	(a1),d3
 	bhi	.9
 	move.l	a1,a2
 	move.b	(a1),d3
-.9:	btst	#10,d1
-	seq	d0
-	or.b	d7,d0
-	bne	.10
-	lea	mt_chan4+n_freecnt(a4),a1
+.9:	add.w	d1,d1
+	bcc	.10
+	lea	mt_chan1+n_freecnt(a4),a1
 	cmp.b	(a1),d3
 	bhi	.10
 	move.l	a1,a2
@@ -1463,37 +1549,31 @@ freecnt_valid:
 
 .10:	move.l	a2,d3
 	bne	found_sfx_ch
+	; We should ony reach this point if all channels are disabled or
+	; have the musiconly-flag set.
 
 .overwrite:
 	; finally try to overwrite a sound effect with lower/equal priority
 	moveq	#0,d3
-	tst.b	d4
-	beq	.11
 	cmp.b	d4,d2
 	blo	.11
 	lea	mt_chan1+n_freecnt(a4),a2
 	move.b	(a2),d3
-.11:	tst.b	d5
-	beq	.12
-	cmp.b	d5,d2
+.11:	cmp.b	d5,d2
 	blo	.12
 	lea	mt_chan2+n_freecnt(a4),a1
 	cmp.b	(a1),d3
 	bhi	.12
 	move.l	a1,a2
 	move.b	(a1),d3
-.12:	tst.b	d6
-	beq	.13
-	cmp.b	d6,d2
+.12:	cmp.b	d6,d2
 	blo	.13
 	lea	mt_chan3+n_freecnt(a4),a1
 	cmp.b	(a1),d3
 	bhi	.13
 	move.l	a1,a2
 	move.b	(a1),d3
-.13:	tst.b	d7
-	beq	.14
-	cmp.b	d7,d2
+.13:	cmp.b	d7,d2
 	blo	.14
 	lea	mt_chan4+n_freecnt(a4),a1
 	cmp.b	(a1),d3
@@ -1536,7 +1616,7 @@ exit_playfx:
 	ENABLE
 	move.l	a2,d0			; ptr to selected channel or NULL
 
-	ifd	SDATA
+	ifne	SDATA
 	movem.l	(sp)+,d2-d7/a0-a3/a5
 	else
 	movem.l	(sp)+,d2-d7/a0-a5
@@ -1563,7 +1643,7 @@ _mt_loopfx:
 ; a0 = sfx-structure pointer with the following layout:
 ;      0: ptr, 4: len.w, 6: period.w, 8: vol.w, 10: channel.b
 
-	ifnd	SDATA
+	ifeq	SDATA
 	lea	mt_data+mt_chan1(pc),a1
 	else
 	lea	mt_chan1(a4),a1
@@ -1591,7 +1671,7 @@ _mt_stopfx:
 ; a6 = CUSTOM
 ; d0.b = channel (0..3)
 
-	ifnd	SDATA
+	ifeq	SDATA
 	lea	mt_data+mt_chan1(pc),a0
 	else
 	lea	mt_chan1(a4),a0
@@ -1631,7 +1711,7 @@ _mt_musicmask:
 ; a6 = CUSTOM
 ; d0.b = channel-mask (bit 0 for channel 0, ..., bit 3 for channel 3)
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	a4,-(sp)
 	lea	mt_data(pc),a4
 	endc
@@ -1649,7 +1729,7 @@ _mt_musicmask:
 
 	ENABLE
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	(sp)+,a4
 	endc
 	rts
@@ -1664,7 +1744,7 @@ _mt_mastervol:
 ; a6 = CUSTOM
 ; d0.w = master volume
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	a4,-(sp)
 	lea	mt_data(pc),a4
 	endc
@@ -1683,7 +1763,7 @@ _mt_mastervol:
 	bsr	set_all_volumes
 	ENABLE
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	(sp)+,a4
 	endc
 	rts
@@ -1696,7 +1776,7 @@ _mt_channelmask:
 ; a6 = CUSTOM
 ; d0.b = channel-mask (bit 0 for channel 0, ..., bit 3 for channel 3)
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	a4,-(sp)
 	lea	mt_data(pc),a4
 	endc
@@ -1704,19 +1784,19 @@ _mt_channelmask:
 	DISABLE
 
 	lsl.b	#5,d0
-	scs	mt_chan4+n_enable(a4)
+	scs	mt_chan4+n_notmuted(a4)
 	add.b	d0,d0
-	scs	mt_chan3+n_enable(a4)
+	scs	mt_chan3+n_notmuted(a4)
 	add.b	d0,d0
-	scs	mt_chan2+n_enable(a4)
+	scs	mt_chan2+n_notmuted(a4)
 	add.b	d0,d0
-	scs	mt_chan1+n_enable(a4)
+	scs	mt_chan1+n_notmuted(a4)
 	move.l	mt_MasterVolTab(a4),a0
 	bsr	set_all_volumes
 
 	ENABLE
 
-	ifnd	SDATA
+	ifeq	SDATA
 	move.l	(sp)+,a4
 	endc
 	rts
@@ -1730,7 +1810,7 @@ set_all_volumes:
 	bne	.1
 	move.w	mt_chan1+n_volume(a4),d0
 	move.b	(a0,d0.w),d0
-	and.b	mt_chan1+n_enable(a4),d0
+	and.b	mt_chan1+n_notmuted(a4),d0
 	move.w	d0,AUD0VOL(a6)
 	ifd	VOL0_UNLOOPS
 	bne	.1
@@ -1740,7 +1820,7 @@ set_all_volumes:
 	bne	.2
 	move.w	mt_chan2+n_volume(a4),d0
 	move.b	(a0,d0.w),d0
-	and.b	mt_chan2+n_enable(a4),d0
+	and.b	mt_chan2+n_notmuted(a4),d0
 	move.w	d0,AUD1VOL(a6)
 	ifd	VOL0_UNLOOPS
 	bne	.2
@@ -1750,7 +1830,7 @@ set_all_volumes:
 	bne	.3
 	move.w	mt_chan3+n_volume(a4),d0
 	move.b	(a0,d0.w),d0
-	and.b	mt_chan3+n_enable(a4),d0
+	and.b	mt_chan3+n_notmuted(a4),d0
 	move.w	d0,AUD2VOL(a6)
 	ifd	VOL0_UNLOOPS
 	bne	.3
@@ -1760,7 +1840,7 @@ set_all_volumes:
 	bne	.4
 	move.w	mt_chan4+n_volume(a4),d0
 	move.b	(a0,d0.w),d0
-	and.b	mt_chan4+n_enable(a4),d0
+	and.b	mt_chan4+n_notmuted(a4),d0
 	move.w	d0,AUD3VOL(a6)
 	ifd	VOL0_UNLOOPS
 	bne	.4
@@ -1779,7 +1859,7 @@ _mt_samplevol:
 ; d0.w = sample number (0-31)
 ; d1.b = volume (0-64)
 
-	ifd	SDATA
+	ifne	SDATA
 	move.l	mt_mod(a4),a0
 	else
 	move.l	mt_data+mt_mod(pc),a0
@@ -1803,7 +1883,7 @@ _mt_music:
 ; Saves/restores all registers and sets up A4 when needed.
 ; a6 = CUSTOM
 
-	ifd	SDATA
+	ifne	SDATA
 	movem.l	d2-d7/a2-a3/a5,-(sp)
 	bsr	mt_music
 	movem.l	(sp)+,d2-d7/a2-a3/a5
@@ -1823,7 +1903,7 @@ mt_music:
 
 	moveq	#0,d7			; d7 is always zero
 
-	lea	mt_dmaon+1(pc),a0
+	lea	_mt_DMAena+1(pc),a0
 	move.b	d7,(a0)
 
 	addq.b	#1,mt_Counter(a4)
@@ -1869,7 +1949,7 @@ no_new_note:
 
 	ifeq	NO_TIMERS
 	; set one-shot TimerB interrupt for enabling DMA, when needed
-	move.b	mt_dmaon+1(pc),d0
+	move.b	_mt_DMAena+1(pc),d0
 	beq	same_pattern
 	move.b	#$19,CIAB+CIACRB	; load/start timer B, one-shot
 	endc
@@ -1906,7 +1986,7 @@ get_new_note:
 settb_step:
 	ifeq	NO_TIMERS
 	; set one-shot TimerB interrupt for enabling DMA, when needed
-	move.b	mt_dmaon+1(pc),d0
+	move.b	_mt_DMAena+1(pc),d0
 	beq	pattern_step
 	move.b	#$19,CIAB+CIACRB	; load/start timer B, one-shot
 	endc
@@ -1980,7 +2060,7 @@ mt_sfxonly:
 
 	moveq	#0,d7			; d7 is always zero
 
-	lea	mt_dmaon+1(pc),a0
+	lea	_mt_DMAena+1(pc),a0
 	move.b	d7,(a0)
 
 	lea	AUD0LC(a6),a5
@@ -1997,7 +2077,7 @@ mt_sfxonly:
 	bsr	chan_sfx_only
 
 	ifeq	NO_TIMERS
-	move.b	mt_dmaon+1(pc),d0
+	move.b	_mt_DMAena+1(pc),d0
 	beq	.1
 	move.b	#$19,CIAB+CIACRB	; load/start timer B, one-shot
 	endc
@@ -2022,7 +2102,7 @@ chan_sfx_only:
 	and.w	INTREQR(a6),d0
 	beq	.1
 	move.w	n_dmabit(a2),d0
-	and.w	mt_dmaon(pc),d0
+	and.w	_mt_DMAena(pc),d0
 	bne	.1
 
 	; last sound effect sample has played, so unblock this channel again
@@ -2072,7 +2152,7 @@ start_sfx:
 
 	move.w	d7,n_sfxlen(a2)		; don't call start_sfx again
 
-	lea	mt_dmaon(pc),a0
+	lea	_mt_DMAena(pc),a0
 	or.w	d1,(a0)			; DMA-channel to enable on TimerB
 	rts
 	endc	; !MINIMAL
@@ -2085,41 +2165,33 @@ mt_checkfx:
 
 	ifeq	MINIMAL
 	tst.b	n_sfxpri(a2)
-	beq	.3
+	beq	.2
 
 	move.w	n_sfxlen(a2),d0
-	beq	.2
+	beq	.1
 	bsr	start_sfx
-
-	; channel is blocked, only check some E-commands
-.1:	move.w	#$0fff,d4
-	and.w	n_cmd(a2),d4
-	move.w	d4,d0
-	clr.b	d0
-	cmp.w	#$0e00,d0
-	bne	mt_nop
-	and.w	#$00ff,d4
-	bra	blocked_e_cmds
-
-.2:	tst.b	n_looped(a2)
-	bne	.1
+	bra	check_blocked_e_cmds
+.1:	tst.b	n_looped(a2)
+	bne	check_blocked_e_cmds
 	move.w	n_intbit(a2),d0
 	and.w	INTREQR(a6),d0
-	beq	.1
+	beq	check_blocked_e_cmds
 	move.w	n_dmabit(a2),d0
-	and.w	mt_dmaon(pc),d0
-	bne	.1
+	and.w	_mt_DMAena(pc),d0
+	bne	check_blocked_e_cmds
 
 	; sound effect sample has played, so unblock this channel again
 	move.b	d7,n_sfxpri(a2)
 	endc	; !MINIMAL
 
 	; do channel effects between notes
-.3:	move.w	n_funk(a2),d0
-	beq	.4
+.2:	tst.b	n_enable(a2)		; music hardware channel enabled?
+	beq	check_blocked_e_cmds
+	move.w	n_funk(a2),d0
+	beq	.3
 	bsr	mt_updatefunk
 
-.4:	move.w	#$0fff,d4
+.3:	move.w	#$0fff,d4
 	and.w	n_cmd(a2),d4
 	beq	mt_pernop
 	and.w	#$00ff,d4
@@ -2183,14 +2255,16 @@ mt_playvoice:
 	and.w	INTREQR(a6),d0
 	beq	moreblockedfx
 	move.w	n_dmabit(a2),d0
-	and.w	mt_dmaon(pc),d0
+	and.w	_mt_DMAena(pc),d0
 	bne	moreblockedfx
 
 	; sound effect sample has played, so unblock this channel again
 	move.b	d7,n_sfxpri(a2)
 	endc	; !MINIMAL
 
-.2:	tst.l	(a2)			; n_note/cmd: any note or cmd set?
+.2:	tst.b	n_enable(a2)		; music hardware channel enabled?
+	beq	moreblockedfx
+	tst.l	(a2)			; n_note/cmd: any note or cmd set?
 	bne	.3
 	move.w	n_period(a2),AUDPER(a5)
 .3:	move.l	d6,(a2)
@@ -2292,7 +2366,7 @@ set_len_start:
 	ifeq	MINIMAL
 	move.l	mt_MasterVolTab(a4),a0
 	move.b	(a0,d1.w),d1
-	and.b	n_enable(a2),d1
+	and.b	n_notmuted(a2),d1
 	endc
 	move.w	d1,AUDVOL(a5)
 
@@ -2405,7 +2479,7 @@ set_period:
 .3:	move.l	n_start(a2),AUDLC(a5)
 	move.w	n_length(a2),AUDLEN(a5)
 	move.w	d2,AUDPER(a5)
-	lea	mt_dmaon(pc),a0
+	lea	_mt_DMAena(pc),a0
 	or.w	d0,(a0)
 
 checkmorefx:
@@ -2466,7 +2540,6 @@ set_toneporta:
 	rts
 
 
-	ifeq	MINIMAL
 moreblockedfx:
 ; d6 = note.w | cmd.w
 
@@ -2489,7 +2562,6 @@ blmorefx_tab:
 	dc.w	mt_patternbrk-blmorefx_tab		; $D
 	dc.w	blocked_e_cmds-blmorefx_tab
 	dc.w	mt_setspeed-blmorefx_tab		; $F
-	endc	; !MINIMAL
 
 
 mt_arpeggio:
@@ -2689,7 +2761,7 @@ mt_tonevolslide:
 ; cmd 5 x y (x = volume-up, y = volume-down)
 ; d4 = xy
 
-	pea	mt_volumeslide(pc)
+	pea	volumeslide(pc)
 	bra	mt_toneporta_nc
 
 
@@ -2698,12 +2770,13 @@ mt_vibrvolslide:
 ; d4 = xy
 
 	move.w	d4,d3
+	moveq	#0,d2
 	move.b	n_vibratoamp(a2),d2
 	move.b	n_vibratospd(a2),d4
 	bsr	mt_vibrato_nc
 
 	move.w	d3,d4
-	bra	mt_volumeslide
+	bra	volumeslide
 
 
 mt_tremolo:
@@ -2761,7 +2834,7 @@ mt_tremolo:
 	ifeq	MINIMAL
 	move.l	mt_MasterVolTab(a4),a0
 	move.b	(a0,d0.w),d0
-	and.b	n_enable(a2),d0
+	and.b	n_notmuted(a2),d0
 	endc
 	move.w	d0,AUDVOL(a5)
 	ifd	VOL0_UNLOOPS
@@ -2778,6 +2851,8 @@ mt_volumeslide:
 ; cmd A x y (x = volume-up, y = volume-down)
 ; d4 = xy
 
+	move.w	n_period(a2),AUDPER(a5)
+volumeslide:
 	move.w	n_volume(a2),d0
 	moveq	#$0f,d1
 	and.b	d4,d1
@@ -2788,24 +2863,22 @@ mt_volumeslide:
 	add.b	d4,d0
 vol_slide_up:
 	cmp.b	#64,d0
-	bls	set_pervol
+	bls	set_vol
 	moveq	#64,d0
-	bra	set_pervol
+	bra	set_vol
 
 	; slide down, until 0
 vol_slide_down:
 	sub.b	d1,d0
-	bpl	set_pervol
+	bpl	set_vol
 	moveq	#0,d0
 
-set_pervol:
-	move.w	n_period(a2),AUDPER(a5)
 set_vol:
 	move.w	d0,n_volume(a2)
 	ifeq	MINIMAL
 	move.l	mt_MasterVolTab(a4),a0
 	move.b	(a0,d0.w),d0
-	and.b	n_enable(a2),d0
+	and.b	n_notmuted(a2),d0
 	endc
 	move.w	d0,AUDVOL(a5)
 	ifd	VOL0_UNLOOPS
@@ -2918,6 +2991,18 @@ ecmd_tab:
 	dc.w	mt_funk-ecmd_tab
 
 
+check_blocked_e_cmds:
+; channel is blocked, only check some E-commands
+; a2 = channel status
+
+	move.w	#$0fff,d4
+	and.w	n_cmd(a2),d4
+	move.w	d4,d0
+	clr.b	d0
+	cmp.w	#$0e00,d0
+	bne	mt_nop
+	and.w	#$00ff,d4
+
 blocked_e_cmds:
 ; cmd E x y (x=command, y=argument)
 ; d4 = xy
@@ -3027,16 +3112,21 @@ mt_tremoctrl:
 	move.b	d0,n_tremoloctrl(a2)
 	rts
 
-; E8 fix backported from 6.5, from phx
-; https://eab.abime.net/showpost.php?p=1755857&postcount=220
+
 mt_e8:
 ; cmd E 8 x (x = trigger value)
 ; d0 = x
+; 
+; fix from https://eab.abime.net/showpost.php?p=1832922&postcount=235
+; Only on the first tick of a row, and not again while a pattern
+; delay (EEx) repeats that row.
 
-        tst.b   mt_Counter(a4)
-        bne     .1
-        move.b  d0,mt_E8Trigger(a4)
-.1:     rts
+	tst.b	mt_Counter(a4)
+	bne	.1
+	tst.b	mt_PattDelTime2(a4)
+	bne	.1
+	move.b	d0,mt_E8Trigger(a4)
+.1:	rts
 
 
 mt_retrignote:
@@ -3068,7 +3158,7 @@ do_retrigger:
 	move.w	d0,DMACON(a6)
 	move.l	n_start(a2),AUDLC(a5)
 	move.w	n_length(a2),AUDLEN(a5)
-	lea	mt_dmaon(pc),a0
+	lea	_mt_DMAena(pc),a0
 	or.w	d0,(a0)
 	rts
 
@@ -3847,16 +3937,27 @@ MasterVolTab64:
 	endc	; !MINIMAL
 
 
-	ifd	SDATA
+	ifne	SDATA
 
 	section	__MERGED,bss
 
+	xdef	_mt_chan1
+_mt_chan1:
 mt_chan1:
 	ds.b	n_sizeof
+
+	xdef	_mt_chan2
+_mt_chan2:
 mt_chan2:
 	ds.b	n_sizeof
+
+	xdef	_mt_chan3
+_mt_chan3:
 mt_chan3:
 	ds.b	n_sizeof
+
+	xdef	_mt_chan4
+_mt_chan4:
 mt_chan4:
 	ds.b	n_sizeof
 
@@ -3956,7 +4057,18 @@ mt_MusicChannels rs.b	1		; exported as _mt_MusicChannels
 mt_SongEnd	rs.b	1		; exported as _mt_SongEnd
 
 mt_data:
-	ds.b	mt_Enable
+	xdef	_mt_chan1
+	xdef	_mt_chan2
+	xdef	_mt_chan3
+	xdef	_mt_chan4
+_mt_chan1:	ds.b	n_sizeof
+_mt_chan2:	ds.b	n_sizeof
+_mt_chan3:	ds.b	n_sizeof
+_mt_chan4:	ds.b	n_sizeof
+
+	; internal data (see structure above)
+	ds.b	mt_Enable-4*n_sizeof
+
 	xdef	_mt_Enable
 _mt_Enable:
 	ds.b	1
@@ -3973,5 +4085,3 @@ _mt_SongEnd:
 	endc	; !MINIMAL
 
 	endc	; SDATA/!SDATA
-
-	end
