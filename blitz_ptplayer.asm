@@ -310,7 +310,7 @@ MTE8Trigger:
 	rts
 
 MTE8TriggerReset:
-        move.b  #0,_mt_E8Trigger
-        rts
+	move.b  #0,_mt_E8Trigger
+	rts
 
 		include "ptplayer.asm"
