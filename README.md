@@ -1,50 +1,40 @@
-# blitz_ptplayer
-Port of Frank Wille's Protracker player v6.4 as a Blitz Basic library
+# Blitz Basic library 48 – PaulaFrame (experimental)
 
-Blitz Basic function/statement entry points added by idrougge, macros by earok
+Independent AI-assisted branch based on the Blitz wrapper and blitz.i from
+[v2025.10.23](https://github.com/E-Penguin/blitz_ptplayer/releases/tag/v2025.10.23).
+Keep separate from main. This tree contains no PTPlayer replay engine.
 
-Further development by E-Penguin
+## Build
 
-VBR fix by phx
+Extract [PaulaFrame 0.2.1](https://aminet.net/package/mus/play/pfplayer) separately.
+Use Python 3.9+ and vasmm68k_mot on PATH (or pass --vasm with its absolute path).
+Point the commands at the folder containing objects/ and REFERENCE.txt.
 
-compiled with vasm 2.0a, with the following options:
-vasmm68k_mot.exe -devpac -Fhunkexe -kick1hunks -nosym  ptplayer.asm -o ptplayer.obj
+    python build.py /path/to/pfplayer --check
+    python build.py /path/to/pfplayer
 
-Built wit the following configuration flags:
+The check validates both input hashes, Hunk layout and required exports only.
+The build uses the ptplayerklang variants for closer effect compatibility.
+Each has one self-contained CODE hunk. build.py emits its bytes and public
+labels into a temporary player.i, so vasm handles Blitz header and references
+in one assembly. No linker needed. Recheck the ABI and format before updating
+hashes for any future version. See the upstream LICENSE.txt for redistribution.
 
-MINIMAL		equ	0
+## Use and test
 
-ENABLE_SAWRECT	equ	0
+Install only one library 48 in a separate Blitz test setup, replacing the old
+library and rebuilding blitzlibs. Keep a backup of your existing installation.
 
-NULL_IS_CLEARED	equ	0
+* pfplayer.obj uses MTInstall PAL (true for PAL, false for NTSC).
+* pfplayer_oscompat.obj uses success.l = MTInstall. Stop on zero.
+  The wrapper skips removal after failure and guards repeated removal.
 
-New for ptplayer 6.4 is "OS Compatible" mode; there is a separate build for this with the OSCOMPAT flag = 1. As a result, the MTInstall statement has changed, see below if using this version. Rename the obj to remove "_oscompat" and rebuild the blitzlibs accordingly.
+Command order follows the tagged wrapper. **MTSetSongEnd is a no-op** to
+preserve its token. PaulaFrame has no song-end flag. Programs relying on
+automatic stopping need changes. Use MTEnd for explicit stop.
 
-Command reference:
-LoadBank 0,"mod.song",2 (loads module into bank 0 in chipmem (2))
-
-MTInstall PAL=True, NTSC=False (installs player in program) [OSCOMPAT=0, default]
-
-success.l = MTInstall (installs player in program) [OSCOMPAT=1]
-
-MTInit Bank#, startpos (inserts module into player)
-
-MTInit &module_addr, &instr_addr, startpos (inserts INCBIN module into player, set instr_addr to 0 for normal modules)
-
-MTPlay On/Off (start/stop module playback)
-
-MTEnd (Stop playing current module)
-
-MTSoundFX Sound#, volume (0..64)
-
-MTSoundFX &sample_addr.l, length.w, period.w, volume.w (0..64)
-
-MTPlayFx &SfxStructure
-
-MTMasterVolume 0..64 (Master volume for all music channels)
-
-MTMusicMask bitmask.b (Set bits 0-3 to reserve channels for music only.)
-
-MTMusicChannels 0..4 (number of channels dedicated to music)
-
-MTE8Trigger (Value of the last E8 command in case you want to trigger game events from a module)
+Before release, test both builds in Blitz with a known module in chip RAM.
+Check bank and pointer MTInit, MTPlay and MTIsEnabled, E8, effects, volume,
+masking, MTEnd, manual removal followed by exit, and exit without removal.
+Test OS installation with audio resources busy. Check a 68000 and a machine
+with relocated VBR. Assembly and Amiga runtime validation are pending.

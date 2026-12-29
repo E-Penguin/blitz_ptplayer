@@ -1,4 +1,4 @@
-; Amiga Blitz Basic Library wrapper of PT Player by Frank Wille (PHX) in 2013, 2016-2024.
+; PaulaFrame wrapper adapted from E-Penguin/blitz_ptplayer v2025.10.23
 ; Converted to BlitzBasic library by E-Penguin based on work by idrougge
 ; Wrapper concept and macros by earok
 
@@ -11,13 +11,13 @@ banklib  equ   76
 ; This Blitz library
 ptplayerlib equ 48
 
-; Build options
-OSCOMPAT	equ	0
-ENABLE_SAWRECT	equ	0
-NULL_IS_CLEARED	equ	1
+CUSTOM equ $dff000
+        ifnd OSCOMPAT
+OSCOMPAT equ 0
+        endc
 
 		libheader ptplayerlib,0,0,blitz_finit,0
-		
+
 		astatement
 			args	word,byte
 			libs	banklib,$1080
@@ -26,8 +26,8 @@ NULL_IS_CLEARED	equ	1
 			libs
 			subs	MTInit,0,0
 		name "MTInit","Bank#, startpos | module addr, instr addr, startpos (inserts module into player)",0
-		
-		ifne !OSCOMPAT
+
+		ifeq OSCOMPAT
 		astatement
 			args	byte
 			libs
@@ -35,18 +35,18 @@ NULL_IS_CLEARED	equ	1
 		name "MTInstall","Install player routine. PAL=true, NTSC=false",0
 		else
 		afunction	long
-			args	
+			args
 			libs
 			subs	MTInstall,0,0
 		name "MTInstall","Install player routine, OS compatible",0
 		endc
-		
+
 		astatement
 			args	byte
 			libs
 			subs	MTPlay,0,0
 		name "MTPlay","On/Off for module playback",0
-		
+
 		astatement
 			args
 			libs
@@ -67,7 +67,7 @@ NULL_IS_CLEARED	equ	1
 			libs	audiolib,$1080
 			subs	MTSoundFX_soundobject,0,0
 		name "MTSoundFX","Sound#, volume (0..64)| sample_addr.l, length.w, period.w, volume.w"
-		
+
 		afunction long
 			args	long
 			libs
@@ -97,36 +97,36 @@ NULL_IS_CLEARED	equ	1
 			libs
 			subs	MTE8Trigger,0,0
 		name	"MTE8Trigger","Value of the last E8 command."
-		
+
 		astatement
 			args	long
 			libs
 			subs	MTLoopFx,0,0
 		name	"MTLoopFx","SfxStructurePointer"
-		
+
 		astatement
 			args	byte
 			libs
 			subs	MTStopFx,0,0
 		name	"MTStopFx","channel to stop FX loop"
-		
+
 		astatement
 			args	word,byte
 			libs
 			subs	MTSampleVolume,0,0
 		name	"MTSampleVolume", "Redefine a sample's volume"
-		
+
 		astatement
 			args	byte
 			libs
 			subs	MTChannelMask,0,0
 		name	"MTChannelMask", "Clear bits 0-3 to mute channel for music"
-		
+
 		astatement
 			args	byte
 			libs
 			subs	MTSetSongEnd,0,0
-		name	"MTSetSongEnd","Set value of the mt_SongEnd flag to 0xFF to end after it has finished"		
+		name	"MTSetSongEnd","Unsupported in PaulaFrame 0.2.1 (no operation)"
 
 		afunction byte
 			args
@@ -141,20 +141,19 @@ blitz_finit:
 
 ; Deinitialisation for Blitz so that user doesn't have to call MTRemove
 _blitz_mt_lib_finit:
-	ifne !OSCOMPAT
-	bra	_mt_remove_cia
-	else
-	bra	_mt_remove
-	endc
+        bra MTRemove
+
+PFInstalled: dc.b 0
+        even
 ;--------------------
 
-; Macros by earok / Scorpion 
+; Macros by earok / Scorpion
 ; https://github.com/earok/ptplayer_blitzwrapper_scorpion
 storeAddressRegisters	macro
 	movem.l a4-a6,-(sp) ; Save registers for Blitz 2
 	lea     CUSTOM,a6 ;Store the custom register in A6
 	endm
-	
+
 storeAddressRegistersVBR macro
 	movem.l a4-a6,-(sp) ; Save registers for Blitz 2
 	;Load vector base into A0
@@ -186,30 +185,45 @@ getvbr:
 
 ; Install a CIA-B interrupt for calling mt_music.
 MTInstall:
-	storeAddressRegistersVBR
-	ifne !OSCOMPAT
-	jsr _mt_install_cia
-	else
-	jsr _mt_install
-	endc
-	restoreAddressRegisters
+        tst.b PFInstalled
+        beq.s .install
+        moveq #1,d0
+        rts
+.install:
+        ifne OSCOMPAT
+        storeAddressRegisters
+        jsr _mt_install
+        tst.l d0
+        sne PFInstalled
+        restoreAddressRegisters
+        else
+        move.l d0,-(sp)  ; Supervisor may change the PAL flag
+        storeAddressRegistersVBR
+        move.l 12(sp),d0
+        jsr _mt_install
+        st PFInstalled
+        movem.l (sp)+,a4-a6
+        addq.l #4,sp
+        rts
+        endc
 
 MTRemove:
-	storeAddressRegisters	
-	ifne !OSCOMPAT
-	jsr _mt_remove_cia
-	else
-	jsr _mt_remove
-	endc
-	restoreAddressRegisters
+        tst.b PFInstalled
+        beq.s .done
+        clr.b PFInstalled
+        storeAddressRegisters
+        jsr _mt_remove
+        restoreAddressRegisters
+.done:
+        rts
 
 ;---------------------------------------------------------------------------
 ;_mt_init:
 ; Initialize new module.
 ; Reset speed to 6, tempo to 125 and start at given song position.
 ; Master volume is at 64 (maximum).
-; --- Init for Blitz ----    
-MTInit_bank: 
+; --- Init for Blitz ----
+MTInit_bank:
     move.l	#0,a1   ; Set sample pointer to NULL
 	move.b	d1,d0   ; Set starting position
 	move.l	(a0),a0 ; Set module address
@@ -227,20 +241,19 @@ MTEnd:
 	storeAddressRegisters
 	jsr _mt_end
 	restoreAddressRegisters
-    
+
 MTPlay:
 	move.b	d0,_mt_Enable
-	rts	
+	rts
 
 MTIsEnabled:
 	move.b	_mt_Enable,d0
 	rts
 
 MTSetSongEnd:
-; Set mt_SongEnd to 0xFF to stop after current song is played
-	move.b	d0,mt_SongEnd(a4)
+        ; Reserved token only. PaulaFrame 0.2.1 lacks this flag.
 	rts
-	
+
 ;-------------------------------------
 MTSoundFX_soundobject:
 	move.w	d1,d2      ; volume
@@ -248,32 +261,32 @@ MTSoundFX_soundobject:
 	move.w	6(a0),d0   ; length
 	move.l	(a0),a0    ; sample data
 	bra	MTSoundFX_done
-MTSoundFX:	
+MTSoundFX:
 	move.l D0,A0 ;a0 = sample pointer
 	move.w D1,D0 ;d0.w = sample length in words
 	move.w D2,D1 ;d1.w = sample period
 	Move.w D3,D2 ;d2.w = sample volume
-MTSoundFX_done:	
+MTSoundFX_done:
 	storeAddressRegisters
 	jsr _mt_soundfx
-	restoreAddressRegisters	
+	restoreAddressRegisters
 
-MTPlayFx:	
+MTPlayFx:
 	storeAddressRegisters
 	move.l D0,A0 ;a0=SfxStructurePointer
 	jsr _mt_playfx
-	restoreAddressRegisters	
+	restoreAddressRegisters
 
-MTLoopFx:	
+MTLoopFx:
 	storeAddressRegisters
 	move.l D0,A0 ;a0=SfxStructurePointer
 	jsr _mt_loopfx
-	restoreAddressRegisters	
+	restoreAddressRegisters
 
-MTStopFx:	
+MTStopFx:
 	storeAddressRegisters
 	jsr _mt_stopfx
-	restoreAddressRegisters	
+	restoreAddressRegisters
 
 MTMusicMask:
 	storeAddressRegisters
@@ -294,13 +307,15 @@ MTChannelMask:
 	storeAddressRegisters
 	jsr _mt_channelmask
 	restoreAddressRegisters
-    
+
 MTMusicChannels:
 	move.b	d0,_mt_MusicChannels
 	rts
 
-MTE8Trigger:    
+MTE8Trigger:
 	move.b	_mt_E8Trigger,d0
 	rts
 
-		include "ptplayer.asm"
+		even
+		include "player.i"
+		end
