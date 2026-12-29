@@ -1,6 +1,13 @@
 # blitz_ptplayer
 Port of Frank Wille's Protracker player v6.5 as a Blitz Basic library
 
+************************************
+v6.5 of ptplayer has a no-AI clause:
+* This is 100% human-made software for human developers only, and its use in projects which take advantage of LLM AI in any form is strictly forbidden!
+
+* The last release permitting AI usage is based on v6.4 and is available here: https://github.com/E-Penguin/blitz_ptplayer/releases/tag/v2025.10.23
+************************************
+
 Blitz Basic function/statement entry points added by idrougge, macros by earok
 
 Further development by E-Penguin
